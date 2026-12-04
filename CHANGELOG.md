@@ -1,3 +1,18 @@
+## 0.1.1
+
+* Dependencies on their latest versions: flutter_map 8.4.0, material_ui 1.12.0,
+  dio_cache_interceptor 4.1.0, http_cache_file_store 3.1.0
+* http_cache_file_store 3 writes a new file format, so tiles cached on disk by
+  an older version are dropped once and download again. It also removes tiles
+  older than the cache max age on its own, about once a day
+* The example is now a runnable app (Android and web). Full screen map of
+  Athens with a segmented switcher for the three tile types, a light/dark
+  toggle and a clear cache button
+* Added a screenshot to the pub.dev page
+* No change in behaviour or API
+
+Nothing to change on your side.
+
 ## 0.1.0
 
 **Breaking for apps still on `package:flutter/material.dart`.** Flutter 3.47

@@ -58,10 +58,17 @@ Add the package to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  flutter_map_tile_switcher: ^0.1.0
+  flutter_map_tile_switcher: ^0.1.1
 ```
 
 Needs Flutter 3.47 or newer. The package is built on [material_ui](https://pub.dev/packages/material_ui), the Material library that replaced `package:flutter/material.dart`.
+
+There is a runnable app in [example/](example), a full screen map with a switcher for the three tile types, a dark mode toggle and a clear cache button:
+
+```bash
+cd example
+flutter run
+```
 
 ## Usage
 
