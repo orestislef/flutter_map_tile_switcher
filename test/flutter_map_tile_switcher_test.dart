@@ -31,6 +31,21 @@ void main() {
       expect(MapTileType.google.id, 1);
       expect(MapTileType.satellite.id, -1);
     });
+
+    test('the ids and names apps have stored do not move', () {
+      // Apps persist these. A new type gets a new id, these three stay.
+      expect(
+        {for (final type in MapTileType.values) type.name: type.id},
+        {'osm': 0, 'google': 1, 'satellite': -1},
+      );
+    });
+  });
+
+  group('CartoLightStyle', () {
+    test('each style points at its CARTO path', () {
+      expect(CartoLightStyle.voyager.path, 'rastertiles/voyager');
+      expect(CartoLightStyle.positron.path, 'light_all');
+    });
   });
 
   group('TileCacheManager', () {
@@ -84,16 +99,95 @@ void main() {
     });
   });
 
+  group('MapTileLayer.resolveUrlTemplate', () {
+    const template = 'https://tiles.example.com/{z}/{x}/{y}.png';
+
+    test('returns null when nothing is set', () {
+      expect(MapTileLayer.resolveUrlTemplate(null), isNull);
+    });
+
+    test('returns the template that was passed in', () {
+      expect(MapTileLayer.resolveUrlTemplate(template), template);
+    });
+
+    test('treats an empty template as no template', () {
+      expect(MapTileLayer.resolveUrlTemplate(''), isNull);
+    });
+  });
+
+  group('MapTileLayer.googleTileScale', () {
+    test('stays at 1 below a pixel ratio of 1.5', () {
+      expect(MapTileLayer.googleTileScale(1), 1);
+      expect(MapTileLayer.googleTileScale(1.25), 1);
+      expect(MapTileLayer.googleTileScale(1.49), 1);
+    });
+
+    test('goes to 2 from a pixel ratio of 1.5', () {
+      expect(MapTileLayer.highDensityPixelRatio, 1.5);
+      expect(MapTileLayer.googleTileScale(1.5), 2);
+      expect(MapTileLayer.googleTileScale(2.625), 2);
+      expect(MapTileLayer.googleTileScale(4), 2);
+    });
+  });
+
+  group('MapTileLayer.googleTileUrl', () {
+    test('scale 1 is the plain road map url', () {
+      expect(
+        MapTileLayer.googleTileUrl(scale: 1),
+        'https://mt{s}.google.com/vt/lyrs=m&hl={hl}&gl={gl}&x={x}&y={y}&z={z}',
+      );
+    });
+
+    test('scale 2 adds the scale to the same url', () {
+      expect(
+        MapTileLayer.googleTileUrl(scale: 2),
+        '${MapTileLayer.googleTileUrl(scale: 1)}&scale=2',
+      );
+    });
+
+    test('the url carries no pinned map version', () {
+      expect(MapTileLayer.googleTileUrl(scale: 1), isNot(contains('@')));
+      expect(MapTileLayer.googleTileUrl(scale: 2), isNot(contains('@')));
+    });
+  });
+
   group('MapTileLayer.osmTileUrl', () {
-    test('without a key the url is unchanged', () {
+    test('without a key the url has no key placeholder', () {
       final (url, options) = MapTileLayer.osmTileUrl(
         darkMode: false,
         apiKey: null,
       );
       expect(url, _keylessOsmUrl);
       expect(options.containsKey('apiKey'), isFalse);
-      expect(options['style'], 'light_all');
       expect(options['scale'], '@2x');
+    });
+
+    test('light mode defaults to voyager', () {
+      final (_, options) = MapTileLayer.osmTileUrl(
+        darkMode: false,
+        apiKey: null,
+      );
+      expect(options['style'], 'rastertiles/voyager');
+    });
+
+    test('positron brings back light_all', () {
+      final (_, options) = MapTileLayer.osmTileUrl(
+        darkMode: false,
+        apiKey: null,
+        lightStyle: CartoLightStyle.positron,
+      );
+      expect(options['style'], 'light_all');
+    });
+
+    test('the light style does not touch the dark tiles', () {
+      for (final style in CartoLightStyle.values) {
+        final (_, options) = MapTileLayer.osmTileUrl(
+          darkMode: true,
+          apiKey: null,
+          lightStyle: style,
+        );
+        expect(options['style'], 'dark_all');
+      }
     });
 
     test('with a key the url gets the key placeholder', () {
@@ -139,6 +233,11 @@ void main() {
       int keepBuffer = 5,
       String packageName = 'app',
       String? apiKey,
+      int tileScale = 1,
+      CartoLightStyle lightStyle = CartoLightStyle.voyager,
+      String? urlTemplate,
+      List<String> subdomains = const ['a', 'b', 'c'],
+      int maxNativeZoom = 19,
     }) => MapTileLayer.cacheKeyFor(
       mapType: MapTileType.google,
       darkMode: false,
@@ -147,6 +246,11 @@ void main() {
       packageName: packageName,
       keepBuffer: keepBuffer,
       apiKey: apiKey,
+      tileScale: tileScale,
+      lightStyle: lightStyle,
+      urlTemplate: urlTemplate,
+      subdomains: subdomains,
+      maxNativeZoom: maxNativeZoom,
     );
 
     test('the same settings share a cached widget', () {
@@ -164,6 +268,30 @@ void main() {
     test('the api key itself never appears in the cache key', () {
       expect(keyFor(apiKey: 'secret-key-123'), isNot(contains('secret')));
       expect(keyFor(apiKey: 'one'), isNot(keyFor(apiKey: 'two')));
+    });
+
+    test('a different tile scale gets its own widget', () {
+      expect(keyFor(tileScale: 1), isNot(keyFor(tileScale: 2)));
+    });
+
+    test('a different light style gets its own widget', () {
+      expect(
+        keyFor(lightStyle: CartoLightStyle.voyager),
+        isNot(keyFor(lightStyle: CartoLightStyle.positron)),
+      );
+    });
+
+    test('a different url template gets its own widget', () {
+      const a = 'https://a.example.com/{z}/{x}/{y}.png';
+      const b = 'https://b.example.com/{z}/{x}/{y}.png';
+      expect(keyFor(urlTemplate: a), isNot(keyFor()));
+      expect(keyFor(urlTemplate: a), isNot(keyFor(urlTemplate: b)));
+      expect(keyFor(urlTemplate: a), isNot(contains('example.com')));
+    });
+
+    test('different subdomains or max zoom get their own widget', () {
+      expect(keyFor(subdomains: const ['a']), isNot(keyFor()));
+      expect(keyFor(maxNativeZoom: 17), isNot(keyFor()));
     });
   });
 }

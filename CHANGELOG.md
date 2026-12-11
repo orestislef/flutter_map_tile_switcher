@@ -1,3 +1,44 @@
+## 0.2.0
+
+**The light `osm` tiles look different.** `MapTileType.osm` in light mode now
+shows CARTO Voyager (`rastertiles/voyager`) instead of Positron (`light_all`).
+Voyager has coloured main roads and darker street names, Positron is the pale
+gray map. To keep the old look:
+
+```dart
+MapTileLayer(
+  mapType: MapTileType.osm,
+  cartoLightStyle: CartoLightStyle.positron,
+)
+```
+
+* New `cartoLightStyle` on `MapTileLayer`, `CartoLightStyle.voyager` (default)
+  or `CartoLightStyle.positron`. Dark mode still uses `dark_all`
+* Google tiles are requested with `scale=2` when the device pixel ratio is 1.5
+  or more. The server sends 512 px images for the same 256 px tile, so labels
+  keep their size and are sharp instead of stretched. Lower density screens
+  keep the 256 px images
+* The Google url no longer pins a map version (`lyrs=m@221097000` is now
+  `lyrs=m`). The server sent the same tiles either way
+* New `urlTemplate` on `MapTileLayer` for your own raster tile server, with
+  `subdomains` and `maxNativeZoom`. It replaces the CARTO source of
+  `MapTileType.osm`, tiles are cached the same way and get the dark colour
+  filter in dark mode. Google and Satellite ignore it
+* Tile scale, light style and url template are part of the widget cache key
+* The example has a button for the light style and takes a `TILE_URL`
+  dart-define
+* Without a CARTO key the `osm` tiles now come back blank, with only "API KEY
+  REQUIRED" on them. They used to load with that text over the map. The docs
+  say so now: `osm` needs a key, Google and Satellite do not
+* The Google and Satellite layers send `userAgentPackageName` in the
+  User-Agent header. Google had it in the url options, where nothing used it
+* README: screenshots of Google and Satellite in light and dark
+* The map type ids (`osm` 0, `google` 1, `satellite` -1) are unchanged
+
+The tile urls of light `osm` and of `google` changed, so those tiles download
+once more and the old ones stay in the disk cache until they expire. Call
+`TileCacheManager.clearCache()` once if you want the space back sooner.
+
 ## 0.1.1
 
 * Dependencies on their latest versions: flutter_map 8.4.0, material_ui 1.12.0,

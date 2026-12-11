@@ -19,7 +19,9 @@
 /// - Automatic dark mode detection and tile theming
 /// - Built-in caching (default 30 days), on disk natively and in memory on web
 /// - Locale-aware map labels
+/// - Sharp Google tiles on high density screens
 /// - Optional CARTO API key for unwatermarked OSM tiles
+/// - Optional url template for your own raster tile server
 ///
 /// ## CARTO API key
 ///

@@ -29,8 +29,41 @@ import 'tile_cache_manager.dart';
 /// - **Widget caching**: Previously built tile layers are cached in memory to
 ///   avoid unnecessary rebuilds
 /// - **Locale-aware**: Google Maps tiles use the device locale for labels
-/// - **Optional API key**: Pass a CARTO API key to get unwatermarked OSM tiles
+/// - **Sharp Google tiles**: 512 px images on high density screens
+/// - **CARTO API key**: The OSM tiles need one to show a map
+/// - **Your own tile server**: [urlTemplate] replaces the CARTO source of
+///   [MapTileType.osm], with the same cache and dark mode
 class MapTileLayer extends StatelessWidget {
+  /// The device pixel ratio from which [MapTileType.google] asks for double
+  /// resolution tiles.
+  static const double highDensityPixelRatio = 1.5;
+
+  /// The colour matrix that turns a light map into a dark one. Used in dark
+  /// mode on [MapTileType.google] and on tiles loaded from [urlTemplate].
+  @visibleForTesting
+  static const ColorFilter darkFilter = ColorFilter.matrix(<double>[
+    -0.2,
+    -0.5,
+    -0.3,
+    0,
+    255,
+    -0.3,
+    -0.5,
+    -0.2,
+    0,
+    255,
+    -0.3,
+    -0.2,
+    -0.5,
+    0,
+    255,
+    0,
+    0,
+    0,
+    1,
+    0,
+  ]);
+
   /// Fallback API key used when [apiKey] is not passed to the constructor.
   ///
   /// Set it once during app startup so you do not have to repeat the key at
@@ -77,16 +110,15 @@ class MapTileLayer extends StatelessWidget {
 
   /// Optional CARTO API key for [MapTileType.osm] tiles.
   ///
-  /// Not required. Since late August 2026 CARTO still serves the basemaps
-  /// without a key, but the tiles come back with an "API KEY REQUIRED"
-  /// watermark burned in. Grab a free key at
-  /// https://carto.com/basemaps/apikey and pass it here to get clean tiles.
-  /// Free up to 5 million tile requests per calendar month.
+  /// CARTO requires a key: without one every tile comes back blank with only
+  /// "API KEY REQUIRED" written on it. Get a free key at
+  /// https://carto.com/basemaps/apikey and pass it here. Free up to 5
+  /// million tile requests per calendar month.
   ///
   /// The key is appended to the tile URL as `key`.
   ///
   /// Falls back to [defaultApiKey] when `null`. An empty string is treated the
-  /// same as `null`, so the layer keeps working without a key.
+  /// same as `null`, so a missing key does not throw.
   ///
   /// [MapTileType.google] and [MapTileType.satellite] ignore this value, they
   /// use endpoints that take no key.
@@ -96,6 +128,41 @@ class MapTileLayer extends StatelessWidget {
   /// Higher values use more memory but reduce flashing when panning.
   /// Defaults to `5`.
   final int keepBuffer;
+
+  /// The CARTO style [MapTileType.osm] shows in light mode.
+  ///
+  /// Defaults to [CartoLightStyle.voyager]. Pass [CartoLightStyle.positron]
+  /// for the gray `light_all` tiles that were the only light style before
+  /// 0.2.0. Dark mode always uses `dark_all`, and [MapTileType.google] and
+  /// [MapTileType.satellite] ignore this value.
+  final CartoLightStyle cartoLightStyle;
+
+  /// Url template of your own raster tile server, used by [MapTileType.osm]
+  /// instead of the CARTO tiles.
+  ///
+  /// A flutter_map template with `{z}`, `{x}`, `{y}` and optionally `{s}`,
+  /// for example `https://tiles.example.com/{z}/{x}/{y}.png`. The tiles are
+  /// expected to be 256 px and in a light style. They go through the same
+  /// cache as the built-in sources, and in dark mode they get the colour
+  /// filter [MapTileType.google] gets.
+  ///
+  /// With a template set, [apiKey] and [cartoLightStyle] are not used. `null`
+  /// (default) and an empty string both mean the CARTO tiles.
+  /// [MapTileType.google] and [MapTileType.satellite] ignore this value.
+  final String? urlTemplate;
+
+  /// The values `{s}` in [urlTemplate] rotates through.
+  ///
+  /// Only used with [urlTemplate], and only when the template has `{s}`.
+  /// Defaults to `['a', 'b', 'c']`.
+  final List<String> subdomains;
+
+  /// The deepest zoom level the [urlTemplate] server has tiles for.
+  ///
+  /// Only used with [urlTemplate]. Zoomed in past it, the map keeps showing
+  /// the tiles of this level scaled up instead of asking for tiles that do
+  /// not exist. Defaults to `19`.
+  final int maxNativeZoom;
 
   /// Creates a [MapTileLayer] widget.
   ///
@@ -110,6 +177,10 @@ class MapTileLayer extends StatelessWidget {
     this.userAgentPackageName,
     this.apiKey,
     this.keepBuffer = 5,
+    this.cartoLightStyle = CartoLightStyle.voyager,
+    this.urlTemplate,
+    this.subdomains = const ['a', 'b', 'c'],
+    this.maxNativeZoom = 19,
   });
 
   /// Resolves the key to actually use: the one passed to the constructor,
@@ -122,21 +193,47 @@ class MapTileLayer extends StatelessWidget {
     return (key != null && key.isNotEmpty) ? key : null;
   }
 
+  /// Resolves the template to actually use for [MapTileType.osm]: the one
+  /// passed to the constructor, or nothing. An empty string counts as
+  /// nothing so a missing `--dart-define` falls back to the CARTO tiles.
+  @visibleForTesting
+  static String? resolveUrlTemplate(String? urlTemplate) =>
+      (urlTemplate != null && urlTemplate.isNotEmpty) ? urlTemplate : null;
+
+  /// The scale [MapTileType.google] tiles are requested at for a screen with
+  /// this [devicePixelRatio]: `2` from [highDensityPixelRatio] up, else `1`.
+  @visibleForTesting
+  static int googleTileScale(double devicePixelRatio) =>
+      devicePixelRatio >= highDensityPixelRatio ? 2 : 1;
+
+  /// Builds the url template for [MapTileType.google].
+  ///
+  /// With a [scale] of `2` the server answers with 512 px images of the same
+  /// 256 px tile, so labels stay the same size and get sharper. The scale is
+  /// part of the url, so the tile cache keeps the two sizes apart.
+  @visibleForTesting
+  static String googleTileUrl({required int scale}) {
+    const base =
+        'https://mt{s}.google.com/vt/lyrs=m&hl={hl}&gl={gl}&x={x}&y={y}&z={z}';
+    return scale == 2 ? '$base&scale=2' : base;
+  }
+
   /// Builds the CARTO url template and its placeholder values for
   /// [MapTileType.osm]. [apiKey] must already be normalized by
-  /// [resolveApiKey]. With no key this returns the exact url the layer used
-  /// before API keys were supported.
+  /// [resolveApiKey]. [lightStyle] picks the style of the light tiles, dark
+  /// mode always gets `dark_all`.
   @visibleForTesting
   static (String, Map<String, String>) osmTileUrl({
     required bool darkMode,
     required String? apiKey,
+    CartoLightStyle lightStyle = CartoLightStyle.voyager,
   }) {
     const base =
         'https://{s}.basemaps.cartocdn.com/{style}/{z}/{x}/{y}{scale}.png';
     return (
       apiKey == null ? base : '$base?key={apiKey}',
       {
-        'style': darkMode ? 'dark_all' : 'light_all',
+        'style': darkMode ? 'dark_all' : lightStyle.path,
         'scale': '@2x',
         'apiKey': ?apiKey,
       },
@@ -146,8 +243,8 @@ class MapTileLayer extends StatelessWidget {
   /// The widget cache key of a layer built with these settings. Every
   /// setting that ends up in the built `TileLayer` is part of it, so two
   /// layers only share a cached widget when they would build the same one.
-  /// Only the hash of [apiKey] goes in, so the key itself cannot leak through
-  /// debug output.
+  /// Only the hashes of [apiKey] and [urlTemplate] go in, so a key cannot
+  /// leak through debug output.
   @visibleForTesting
   static String cacheKeyFor({
     required MapTileType mapType,
@@ -157,9 +254,16 @@ class MapTileLayer extends StatelessWidget {
     required String packageName,
     required int keepBuffer,
     required String? apiKey,
+    int tileScale = 1,
+    CartoLightStyle lightStyle = CartoLightStyle.voyager,
+    String? urlTemplate,
+    List<String> subdomains = const ['a', 'b', 'c'],
+    int maxNativeZoom = 19,
   }) =>
       '${mapType}_${darkMode}_${lang}_${country}_${packageName}_'
-      '${keepBuffer}_${apiKey?.hashCode ?? 0}';
+      '${keepBuffer}_${apiKey?.hashCode ?? 0}_${tileScale}_'
+      '${lightStyle.name}_${urlTemplate?.hashCode ?? 0}_'
+      '${subdomains.join(',')}_$maxNativeZoom';
 
   @override
   Widget build(BuildContext context) {
@@ -171,6 +275,12 @@ class MapTileLayer extends StatelessWidget {
     final packageName = userAgentPackageName ?? 'flutter_map_tile_switcher';
 
     final key = resolveApiKey(apiKey);
+    final customUrl = resolveUrlTemplate(urlTemplate);
+    // Only Google has a scale to pick. The other types stay on 1 so a change
+    // of screen does not rebuild them.
+    final tileScale = mapType == MapTileType.google
+        ? googleTileScale(MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0)
+        : 1;
 
     final cacheKey = cacheKeyFor(
       mapType: mapType,
@@ -180,12 +290,25 @@ class MapTileLayer extends StatelessWidget {
       packageName: packageName,
       keepBuffer: keepBuffer,
       apiKey: key,
+      tileScale: tileScale,
+      lightStyle: cartoLightStyle,
+      urlTemplate: customUrl,
+      subdomains: subdomains,
+      maxNativeZoom: maxNativeZoom,
     );
     if (MapTileLayerCache.has(cacheKey)) {
       return MapTileLayerCache.get(cacheKey) as Widget;
     }
 
-    final widget = _buildFutureLayer(darkMode, lang, country, packageName, key);
+    final widget = _buildFutureLayer(
+      darkMode,
+      lang,
+      country,
+      packageName,
+      key,
+      customUrl,
+      tileScale,
+    );
     MapTileLayerCache.set(cacheKey, widget);
     return widget;
   }
@@ -196,6 +319,8 @@ class MapTileLayer extends StatelessWidget {
     String country,
     String packageName,
     String? key,
+    String? customUrl,
+    int tileScale,
   ) {
     return FutureBuilder<CacheStore>(
       future: TileCacheManager.initCacheStore(),
@@ -210,6 +335,8 @@ class MapTileLayer extends StatelessWidget {
             country: country,
             packageName: packageName,
             key: key,
+            customUrl: customUrl,
+            tileScale: tileScale,
             cacheStore: null,
           );
         }
@@ -219,6 +346,8 @@ class MapTileLayer extends StatelessWidget {
           country: country,
           packageName: packageName,
           key: key,
+          customUrl: customUrl,
+          tileScale: tileScale,
           cacheStore: snapshot.data!,
         );
       },
@@ -243,13 +372,31 @@ class MapTileLayer extends StatelessWidget {
     required String country,
     required String packageName,
     required String? key,
+    required String? customUrl,
+    required int tileScale,
     required CacheStore? cacheStore,
   }) {
     TileLayer tileLayer;
 
     switch (mapType) {
+      case MapTileType.osm when customUrl != null:
+        tileLayer = TileLayer(
+          urlTemplate: customUrl,
+          subdomains: subdomains,
+          maxNativeZoom: maxNativeZoom,
+          userAgentPackageName: packageName,
+          tileProvider: _tileProvider(cacheStore),
+          keepBuffer: keepBuffer,
+        );
+        if (darkMode) return _darkened(tileLayer);
+        break;
+
       case MapTileType.osm:
-        final (url, options) = osmTileUrl(darkMode: darkMode, apiKey: key);
+        final (url, options) = osmTileUrl(
+          darkMode: darkMode,
+          apiKey: key,
+          lightStyle: cartoLightStyle,
+        );
         tileLayer = TileLayer(
           urlTemplate: url,
           subdomains: const ['a', 'b', 'c', 'd'],
@@ -262,50 +409,22 @@ class MapTileLayer extends StatelessWidget {
 
       case MapTileType.google:
         tileLayer = TileLayer(
-          urlTemplate: 'https://mt{s}.google.com/vt/lyrs=m@221097000&hl={hl}&gl={gl}&x={x}&y={y}&z={z}',
+          // No retinaMode here. The 512 px image of scale 2 is drawn in the
+          // same 256 px tile, flutter_map must not halve the tile on top.
+          urlTemplate: googleTileUrl(scale: tileScale),
           subdomains: const ['0', '1', '2', '3'],
-          additionalOptions: {
-            'userAgent': packageName,
-            'hl': lang,
-            'gl': country,
-          },
+          additionalOptions: {'hl': lang, 'gl': country},
+          userAgentPackageName: packageName,
           tileProvider: _tileProvider(cacheStore),
           keepBuffer: keepBuffer,
         );
-        if (darkMode) {
-          return RepaintBoundary(
-            child: ColorFiltered(
-              colorFilter: const ColorFilter.matrix(<double>[
-                -0.2,
-                -0.5,
-                -0.3,
-                0,
-                255,
-                -0.3,
-                -0.5,
-                -0.2,
-                0,
-                255,
-                -0.3,
-                -0.2,
-                -0.5,
-                0,
-                255,
-                0,
-                0,
-                0,
-                1,
-                0,
-              ]),
-              child: tileLayer,
-            ),
-          );
-        }
+        if (darkMode) return _darkened(tileLayer);
         break;
 
       case MapTileType.satellite:
         tileLayer = TileLayer(
           urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          userAgentPackageName: packageName,
           tileProvider: _tileProvider(cacheStore),
           keepBuffer: keepBuffer,
         );
@@ -314,4 +433,9 @@ class MapTileLayer extends StatelessWidget {
 
     return RepaintBoundary(child: tileLayer);
   }
+
+  /// Puts [darkFilter] over a layer of light tiles.
+  Widget _darkened(TileLayer tileLayer) => RepaintBoundary(
+    child: ColorFiltered(colorFilter: darkFilter, child: tileLayer),
+  );
 }

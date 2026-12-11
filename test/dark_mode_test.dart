@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_cache/flutter_map_cache.dart';
 import 'package:flutter_map_tile_switcher/flutter_map_tile_switcher.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -19,8 +20,13 @@ typedef _Built = ({TileLayer layer, bool darkFilter});
 Future<_Built> _build(
   WidgetTester tester,
   ThemeData theme,
-  MapTileLayer layer,
-) async {
+  MapTileLayer layer, {
+  double? devicePixelRatio,
+}) async {
+  if (devicePixelRatio != null) {
+    tester.view.devicePixelRatio = devicePixelRatio;
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
   await tester.pumpWidget(
     MaterialApp(
       theme: theme,
@@ -102,7 +108,7 @@ void main() {
         light,
         const MapTileLayer(mapType: MapTileType.osm),
       );
-      expect(built.layer.additionalOptions['style'], 'light_all');
+      expect(built.layer.additionalOptions['style'], 'rastertiles/voyager');
     });
 
     testWidgets('a dark ThemeData puts the dark filter on Google tiles', (
@@ -133,7 +139,141 @@ void main() {
         dark,
         const MapTileLayer(mapType: MapTileType.osm, isDarkMode: false),
       );
+      expect(built.layer.additionalOptions['style'], 'rastertiles/voyager');
+    });
+  });
+
+  group('cartoLightStyle', () {
+    testWidgets('positron gets the light_all tiles', (tester) async {
+      final built = await _build(
+        tester,
+        light,
+        const MapTileLayer(
+          mapType: MapTileType.osm,
+          cartoLightStyle: CartoLightStyle.positron,
+        ),
+      );
       expect(built.layer.additionalOptions['style'], 'light_all');
+    });
+
+    testWidgets('dark mode keeps dark_all whatever the light style', (
+      tester,
+    ) async {
+      final built = await _build(
+        tester,
+        dark,
+        const MapTileLayer(
+          mapType: MapTileType.osm,
+          cartoLightStyle: CartoLightStyle.positron,
+        ),
+      );
+      expect(built.layer.additionalOptions['style'], 'dark_all');
+      expect(built.darkFilter, isFalse);
+    });
+  });
+
+  group('google tile scale', () {
+    const google = MapTileLayer(mapType: MapTileType.google);
+
+    testWidgets('a high density screen asks for scale 2', (tester) async {
+      final built = await _build(tester, light, google, devicePixelRatio: 2.5);
+      expect(built.layer.urlTemplate, endsWith('&scale=2'));
+    });
+
+    testWidgets('a pixel ratio of 1.5 is already high density', (tester) async {
+      final built = await _build(tester, light, google, devicePixelRatio: 1.5);
+      expect(built.layer.urlTemplate, endsWith('&scale=2'));
+    });
+
+    testWidgets('a low density screen keeps the 256 px images', (tester) async {
+      final built = await _build(tester, light, google, devicePixelRatio: 1);
+      expect(built.layer.urlTemplate, isNot(contains('scale')));
+    });
+
+    testWidgets('scale 2 is drawn in the same 256 px tile, once', (
+      tester,
+    ) async {
+      final built = await _build(tester, light, google, devicePixelRatio: 3);
+      // The bigger image is the only retina step. flutter_map's own retina
+      // mode would halve the tile and shift the zoom on top of it.
+      expect(built.layer.tileDimension, 256);
+      expect(built.layer.zoomOffset, 0);
+      expect(built.layer.resolvedRetinaMode, RetinaMode.disabled);
+    });
+
+    testWidgets('the other types do not get a scale', (tester) async {
+      for (final type in [MapTileType.osm, MapTileType.satellite]) {
+        final built = await _build(
+          tester,
+          light,
+          MapTileLayer(mapType: type),
+          devicePixelRatio: 3,
+        );
+        expect(built.layer.urlTemplate, isNot(contains('scale=2')));
+      }
+    });
+  });
+
+  group('urlTemplate', () {
+    const template = 'https://{s}.tiles.example.com/{z}/{x}/{y}.png';
+
+    testWidgets('replaces the CARTO tiles of osm', (tester) async {
+      final built = await _build(
+        tester,
+        light,
+        const MapTileLayer(
+          mapType: MapTileType.osm,
+          urlTemplate: template,
+          subdomains: ['t1', 't2'],
+          maxNativeZoom: 17,
+          keepBuffer: 3,
+        ),
+      );
+      expect(built.layer.urlTemplate, template);
+      expect(built.layer.subdomains, ['t1', 't2']);
+      expect(built.layer.maxNativeZoom, 17);
+      expect(built.layer.keepBuffer, 3);
+      expect(built.layer.tileDimension, 256);
+      expect(built.darkFilter, isFalse);
+    });
+
+    testWidgets('goes through the tile cache', (tester) async {
+      final built = await _build(
+        tester,
+        light,
+        const MapTileLayer(mapType: MapTileType.osm, urlTemplate: template),
+      );
+      expect(built.layer.tileProvider, isA<CachedTileProvider>());
+    });
+
+    testWidgets('gets the dark filter in dark mode', (tester) async {
+      final built = await _build(
+        tester,
+        dark,
+        const MapTileLayer(mapType: MapTileType.osm, urlTemplate: template),
+      );
+      expect(built.layer.urlTemplate, template);
+      expect(built.darkFilter, isTrue);
+    });
+
+    testWidgets('an empty template falls back to CARTO', (tester) async {
+      final built = await _build(
+        tester,
+        light,
+        const MapTileLayer(mapType: MapTileType.osm, urlTemplate: ''),
+      );
+      expect(built.layer.urlTemplate, contains('basemaps.cartocdn.com'));
+    });
+
+    testWidgets('google and satellite ignore it', (tester) async {
+      for (final type in [MapTileType.google, MapTileType.satellite]) {
+        final built = await _build(
+          tester,
+          light,
+          MapTileLayer(mapType: type, urlTemplate: template),
+        );
+        expect(built.layer.urlTemplate, isNot(template));
+      }
     });
   });
 }

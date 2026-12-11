@@ -4,12 +4,19 @@ import 'package:flutter_map_tile_switcher/flutter_map_tile_switcher.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Optional CARTO API key. Without it the OSM tiles come back with an
-/// "API KEY REQUIRED" watermark. Free key: https://carto.com/basemaps/apikey
+/// CARTO API key. Without it the OSM tiles come back blank, with only
+/// "API KEY REQUIRED" on them. Free key: https://carto.com/basemaps/apikey
 ///
 /// Run with:
 ///   flutter run --dart-define=CARTO_API_KEY=your_key_here
 const cartoApiKey = String.fromEnvironment('CARTO_API_KEY');
+
+/// Optional url template of your own raster tile server. When set, the OSM
+/// tab loads it instead of the CARTO tiles.
+///
+/// Run with:
+///   flutter run --dart-define=TILE_URL=https://tiles.example.com/{z}/{x}/{y}.png
+const tileUrl = String.fromEnvironment('TILE_URL');
 
 void main() {
   // Empty string is treated as "no key", so this is safe to leave in.
@@ -62,6 +69,7 @@ class _MapScreenState extends State<MapScreen> {
   static const _athens = LatLng(37.9838, 23.7275);
 
   MapTileType _type = MapTileType.osm;
+  CartoLightStyle _lightStyle = CartoLightStyle.voyager;
 
   Future<void> _clearCache() async {
     await TileCacheManager.clearCache();
@@ -81,6 +89,10 @@ class _MapScreenState extends State<MapScreen> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final voyager = _lightStyle == CartoLightStyle.voyager;
+    // The light style only shows on the light CARTO tiles.
+    final canPickLightStyle =
+        _type == MapTileType.osm && !dark && tileUrl.isEmpty;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       // Satellite imagery is dark in both themes, so it gets light icons.
@@ -99,11 +111,16 @@ class _MapScreenState extends State<MapScreen> {
                 // No isDarkMode here, the layer follows the app theme.
                 MapTileLayer(
                   mapType: _type,
+                  cartoLightStyle: _lightStyle,
+                  // Empty string is treated as "no template".
+                  urlTemplate: tileUrl,
                   userAgentPackageName:
                       'gr.orestislef.flutter_map_tile_switcher_example',
                 ),
                 SimpleAttributionLayer.singleLink(
                   text: switch (_type) {
+                    MapTileType.osm when tileUrl.isNotEmpty =>
+                      '© OpenStreetMap contributors',
                     MapTileType.osm => '© OpenStreetMap contributors © CARTO',
                     MapTileType.google => '© Google',
                     MapTileType.satellite => '© Esri',
@@ -130,6 +147,23 @@ class _MapScreenState extends State<MapScreen> {
                           mainAxisSize: MainAxisSize.min,
                           spacing: 12,
                           children: [
+                            if (canPickLightStyle)
+                              FloatingActionButton.small(
+                                heroTag: 'style',
+                                tooltip: voyager
+                                    ? 'Positron style'
+                                    : 'Voyager style',
+                                onPressed: () => setState(
+                                  () => _lightStyle = voyager
+                                      ? CartoLightStyle.positron
+                                      : CartoLightStyle.voyager,
+                                ),
+                                child: Icon(
+                                  voyager
+                                      ? Icons.invert_colors_off
+                                      : Icons.palette_outlined,
+                                ),
+                              ),
                             FloatingActionButton.small(
                               heroTag: 'theme',
                               tooltip: dark ? 'Light tiles' : 'Dark tiles',
